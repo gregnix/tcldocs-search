@@ -1,0 +1,238 @@
+#!/usr/bin/env tclsh
+# tcldocs-search -- cross-source FTS5 search CLI for the Tcl/Tk Docu-Stack
+#
+# Usage:
+#   tcldocs-search QUERY                       plain text output
+#   tcldocs-search QUERY --json                JSON output
+#   tcldocs-search QUERY --md                  Markdown output
+#   tcldocs-search QUERY --source glossary     only one source
+#   tcldocs-search QUERY --limit 30
+#   tcldocs-search QUERY --snippet 20          words per snippet
+#   tcldocs-search --list-sources              show configured DBs and exit
+#
+# DB paths are auto-discovered from:
+#   $TCLDOCS_GLOSSARY_DB / $TCLDOCS_MANINDEX_DB
+#   ~/lib/tcltk/tcltk-glossary/glossary.db
+#   ~/lib/tcltk/tcltk-manindex/manindex.db
+#   /usr/local/share/tcltk-glossary/glossary.db
+#   /usr/local/share/tcltk-manindex/manindex.db
+#
+# Override on the command line:
+#   tcldocs-search QUERY --glossary-db /path/glossary.db --manindex-db /path/manindex.db
+
+package require Tcl 8.6
+
+# Resolve module path: this file lives in bin/, search-0.1.tm lives in lib/tm/tcldocs/
+set scriptDir [file dirname [file normalize [info script]]]
+set repoDir   [file dirname $scriptDir]
+set candidates [list \
+    [file join $repoDir lib tm] \
+    [file join [file dirname $repoDir] tcldocs-search lib tm] \
+    ~/lib/tcl/tm \
+    /usr/local/share/tcltk/tm]
+foreach c $candidates {
+    if {[file isdirectory [file join $c tcldocs]]} {
+        ::tcl::tm::path add $c
+        break
+    }
+}
+
+if {[catch {package require tcldocs::search 0.1} err]} {
+    puts stderr "Error: cannot load tcldocs::search 0.1"
+    puts stderr "  Tried module path entries: [::tcl::tm::path list]"
+    puts stderr "  $err"
+    exit 1
+}
+
+# ---------------------------------------------------------------
+# Argv parsing
+# ---------------------------------------------------------------
+set queryParts  {}
+set fmt         text       ;# text | json | md
+set wantSource  ""
+set limit       20
+set snippetLen  12
+set listSources 0
+set glossaryDb  ""
+set manindexDb  ""
+
+set i 0
+set n [llength $argv]
+while {$i < $n} {
+    set a [lindex $argv $i]
+    switch -glob -- $a {
+        --help - -h {
+            puts "Usage: tcldocs-search QUERY \[OPTIONS\]"
+            puts ""
+            puts "Options:"
+            puts "  --json              JSON output"
+            puts "  --md                Markdown output"
+            puts "  --text              Plain text output (default)"
+            puts "  --source NAME       Only search one source (glossary|manindex|...)"
+            puts "  --limit N           Maximum number of hits (default 20)"
+            puts "  --snippet N         Words per snippet (default 12)"
+            puts "  --glossary-db PATH  Override glossary DB path"
+            puts "  --manindex-db PATH  Override manindex DB path"
+            puts "  --list-sources      Show configured sources and exit"
+            puts ""
+            puts "Environment:"
+            puts "  TCLDOCS_GLOSSARY_DB  glossary DB path"
+            puts "  TCLDOCS_MANINDEX_DB  manindex DB path"
+            exit 0
+        }
+        --json          { set fmt json; incr i }
+        --md            { set fmt md;   incr i }
+        --text          { set fmt text; incr i }
+        --source        { incr i; set wantSource [lindex $argv $i]; incr i }
+        --source=*      { set wantSource [string range $a 9 end]; incr i }
+        --limit         { incr i; set limit [lindex $argv $i]; incr i }
+        --limit=*       { set limit [string range $a 8 end]; incr i }
+        --snippet       { incr i; set snippetLen [lindex $argv $i]; incr i }
+        --snippet=*     { set snippetLen [string range $a 10 end]; incr i }
+        --glossary-db   { incr i; set glossaryDb [lindex $argv $i]; incr i }
+        --glossary-db=* { set glossaryDb [string range $a 14 end]; incr i }
+        --manindex-db   { incr i; set manindexDb [lindex $argv $i]; incr i }
+        --manindex-db=* { set manindexDb [string range $a 14 end]; incr i }
+        --list-sources  { set listSources 1; incr i }
+        --              { incr i; while {$i < $n} { lappend queryParts [lindex $argv $i]; incr i } }
+        --*             {
+            puts stderr "Unknown option: $a"
+            puts stderr "Try --help"
+            exit 2
+        }
+        default { lappend queryParts $a; incr i }
+    }
+}
+
+# ---------------------------------------------------------------
+# Configure sources
+# ---------------------------------------------------------------
+::tcldocs::search::autoConfig
+if {$glossaryDb ne ""} {
+    ::tcldocs::search::config glossary db $glossaryDb
+}
+if {$manindexDb ne ""} {
+    ::tcldocs::search::config manindex db $manindexDb
+}
+
+if {$listSources} {
+    foreach {src db} [::tcldocs::search::sources] {
+        if {$db ne ""} {
+            puts "$src: $db [expr {[file exists $db] ? "(ok)" : "(MISSING)"}]"
+        } else {
+            puts "$src: <not configured>"
+        }
+    }
+    exit 0
+}
+
+if {[llength $queryParts] == 0} {
+    puts stderr "Error: no query given (use --help)"
+    exit 2
+}
+set query [join $queryParts " "]
+
+# ---------------------------------------------------------------
+# Search
+# ---------------------------------------------------------------
+set findArgs [list -limit $limit -snippet $snippetLen]
+if {$wantSource ne ""} {
+    lappend findArgs -source $wantSource
+}
+
+if {[catch {::tcldocs::search::find $query {*}$findArgs} hits]} {
+    puts stderr "Search error: $hits"
+    exit 1
+}
+
+# ---------------------------------------------------------------
+# Output formatting
+# ---------------------------------------------------------------
+proc fmtText {hits} {
+    if {[llength $hits] == 0} {
+        return "No hits."
+    }
+    set out ""
+    set i 0
+    foreach h $hits {
+        incr i
+        set src   [dict get $h source]
+        set ref   [dict get $h ref]
+        set cat   [dict get $h category]
+        set snip  [dict get $h snippet]
+
+        # strip the FTS5 <b>...</b> markers for plain text
+        set plain [regsub -all {<b>|</b>} $snip ""]
+        set plain [regsub -all {\n} $plain " "]
+
+        set catTxt [expr {$cat ne "" ? " \[$cat\]" : ""}]
+        append out "[format %3d $i]. \[$src\] $ref$catTxt\n"
+        append out "     $plain\n"
+    }
+    return [string trimright $out]
+}
+
+proc fmtMd {hits query} {
+    set out "# Search results for `$query`\n\n"
+    if {[llength $hits] == 0} {
+        append out "_No hits._\n"
+        return $out
+    }
+    set bySrc {}
+    foreach h $hits {
+        dict lappend bySrc [dict get $h source] $h
+    }
+    dict for {src list} $bySrc {
+        append out "## $src\n\n"
+        foreach h $list {
+            set ref  [dict get $h ref]
+            set cat  [dict get $h category]
+            set snip [dict get $h snippet]
+            set snip [regsub -all {<b>([^<]*)</b>} $snip {**\1**}]
+            set snip [regsub -all {\n} $snip " "]
+            append out "- **$ref**"
+            if {$cat ne ""} { append out " — _${cat}_" }
+            append out "  \n  $snip\n"
+        }
+        append out "\n"
+    }
+    return $out
+}
+
+proc fmtJson {hits} {
+    # Hand-built JSON (no rl_json dep needed for output of simple dicts).
+    set parts {}
+    foreach h $hits {
+        set p {}
+        lappend p "\"source\":[jstr [dict get $h source]]"
+        lappend p "\"ref\":[jstr [dict get $h ref]]"
+        lappend p "\"category\":[jstr [dict get $h category]]"
+        lappend p "\"snippet\":[jstr [dict get $h snippet]]"
+        lappend p "\"rank\":[dict get $h rank]"
+        lappend p "\"id\":[dict get $h id]"
+        lappend parts "{[join $p ,]}"
+    }
+    return "\[[join $parts ,]\]"
+}
+
+proc jstr {s} {
+    set s [string map {
+        \\  \\\\
+        \"  \\\"
+        \n  \\n
+        \r  \\r
+        \t  \\t
+        \b  \\b
+        \f  \\f
+    } $s]
+    return "\"$s\""
+}
+
+switch -- $fmt {
+    text { puts [fmtText $hits] }
+    md   { puts [fmtMd $hits $query] }
+    json { puts [fmtJson $hits] }
+}
+
+::tcldocs::search::closeAll
+exit 0
