@@ -52,7 +52,7 @@ tcldocs-search --list-sources
 |-----|-------|
 | `source` | `glossary`, `manindex`, or a user-registered name |
 | `ref` | Term name (glossary) or page name (manindex) |
-| `category` | Bilingual category (glossary) or section number (manindex) |
+| `category` | Bilingual category (glossary) or section number (manindex), read from the content table (empty if unset) |
 | `snippet` | Highlighted snippet from the FTS5 match, with `<b>...</b>` around hits |
 | `rank` | FTS5 rank (lower = better match) |
 | `id` | Numeric row id in the source DB |
@@ -90,6 +90,23 @@ tcldocs::search::config notes cat_col   tag       ;# or empty string for none
 tcldocs::search::config notes snippet_col content
 ```
 
+If the category is not stored in the FTS5 table but in a content
+table, name that table and the join columns:
+
+```tcl
+tcldocs::search::config notes cat_table notes     ;# table holding cat_col
+tcldocs::search::config notes cat_key   id        ;# column in cat_table
+tcldocs::search::config notes cat_ref   rowid     ;# column in fts_table
+```
+
+This yields `LEFT JOIN notes AS c ON c.id = notes_fts.rowid`.
+
+## Errors
+
+`find` raises a Tcl error when a source fails (unknown source, missing
+table, invalid FTS5 query, ...). The message names the source and the
+`-errorcode` starts with `TCLDOCS SEARCH`. No error is hidden as a hit.
+
 Then `tcldocs::search::find foo` searches glossary + manindex + notes.
 
 ## Expected schema
@@ -107,17 +124,23 @@ CREATE VIRTUAL TABLE terms_fts USING fts5(
 );
 ```
 
+Category: `terms.category`, joined on `terms.id = terms_fts.rowid`.
+
 If your `glossary.db` uses different table or column names, override
 via `tcldocs::search::config glossary ...`.
 
 ### Default for `manindex`
 
+As written by tcltk-manindex (`lib/indexer-1.0.tm`):
+
 ```sql
-CREATE VIRTUAL TABLE pages_fts USING fts5(
-    name, summary, commands, code,
-    content='pages', content_rowid='id'
+CREATE VIRTUAL TABLE fts USING fts5(
+    page_name UNINDEXED, cmd_name UNINDEXED,
+    content, content_type UNINDEXED
 );
 ```
+
+Category: `manpage.section`, joined on `manpage.name = fts.page_name`.
 
 ## CLI
 
@@ -201,9 +224,9 @@ tclsh -c 'package require tcldocs::search; puts ok'
 tclsh tests/test-search.tcl
 ```
 
-10 tests, headless, no external dependencies beyond `tdbc::sqlite3`
+14 tests, headless, no external dependencies beyond `tdbc::sqlite3`
 and SQLite with FTS5 support (standard on most Linux distributions).
-Builds two mini DBs in `/tmp/tcldocs-search-test.<pid>/` and exercises
+Builds two mini DBs in a temporary directory and exercises
 the full API. Self-skipping (exit code 2) when dependencies are
 missing.
 
@@ -219,7 +242,7 @@ missing.
             │                            │
      ┌──────▼──────┐              ┌──────▼──────┐
      │ glossary.db │              │ manindex.db │
-     │  terms_fts  │              │  pages_fts  │
+     │  terms_fts  │              │     fts     │
      └─────────────┘              └─────────────┘
 ```
 

@@ -26,7 +26,10 @@ if {[catch {package require tcldocs::search 0.1}]} {
 # tdbc has no straightforward way to test for FTS5 except trying.
 
 # --- Sandbox ---------------------------------------------------
-set tmpDir [file join /tmp tcldocs-search-test.[pid]]
+# Locate the platform temp directory without hard-coding it
+close [file tempfile probe]
+file delete $probe
+set tmpDir [file join [file dirname $probe] tcldocs-search-test.[pid]]
 file mkdir $tmpDir
 set glDb [file join $tmpDir glossary.db]
 set mxDb [file join $tmpDir manindex.db]
@@ -91,40 +94,51 @@ proc buildGlossary {dbFile} {
 }
 
 # --- Build mini manindex.db ------------------------------------
+# Same layout as tcltk-manindex (lib/indexer-1.0.tm): the section lives
+# in "manpage", the FTS5 table "fts" only carries the page name.
 proc buildManindex {dbFile} {
     tdbc::sqlite3::connection create mxdb $dbFile
 
     mxdb allrows {
-        CREATE TABLE pages (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL,
-            section TEXT NOT NULL,
-            summary TEXT
+        CREATE TABLE manpage (
+            id      INTEGER PRIMARY KEY,
+            name    TEXT NOT NULL UNIQUE,
+            section TEXT,
+            md_path TEXT NOT NULL
+        )
+    }
+    mxdb allrows {
+        CREATE VIRTUAL TABLE fts USING fts5(
+            page_name UNINDEXED,
+            cmd_name UNINDEXED,
+            content,
+            content_type UNINDEXED
         )
     }
 
     set data {
-        {foreach n "Iterate over the elements of one or more lists"}
-        {dict    n "Manipulate dictionaries"}
+        {foreach   n "Iterate over the elements of one or more lists"}
+        {dict      n "Manipulate dictionaries"}
         {namespace n "Create and manipulate contexts for commands and variables"}
+        {Tcl_Eval  3 "Execute a namespace script"}
     }
     foreach row $data {
         lassign $row name sect sum
+        set md $name.md
+        set content "$name $sum"   ;# indexer: page row = "name keywords"
         set stmt [mxdb prepare {
-            INSERT INTO pages (name, section, summary)
-            VALUES (:name, :sect, :sum)
+            INSERT INTO manpage (name, section, md_path)
+            VALUES (:name, :sect, :md)
+        }]
+        $stmt execute
+        $stmt close
+        set stmt [mxdb prepare {
+            INSERT INTO fts (page_name, cmd_name, content, content_type)
+            VALUES (:name, '', :content, 'page')
         }]
         $stmt execute
         $stmt close
     }
-
-    mxdb allrows {
-        CREATE VIRTUAL TABLE pages_fts USING fts5(
-            name, summary,
-            content='pages', content_rowid='id'
-        )
-    }
-    mxdb allrows {INSERT INTO pages_fts(pages_fts) VALUES('rebuild')}
     mxdb close
 }
 
@@ -213,12 +227,40 @@ t "find returns category from glossary" {
     assert {[string match "Daten*" $cat]}
 }
 
+t "find returns section from manindex" {
+    set hits [::tcldocs::search::find dictionaries -source manindex]
+    assert {[llength $hits] == 1}
+    assert {[dict get [lindex $hits 0] ref] eq "dict"}
+    assert {[dict get [lindex $hits 0] category] eq "n"}
+    set hits [::tcldocs::search::find execute -source manindex]
+    assert {[dict get [lindex $hits 0] category] eq "3"}
+}
+
 t "find on unknown source errors" {
-    if {[catch {::tcldocs::search::find foo -source bogus} err]} {
-        # expected
+    if {[catch {::tcldocs::search::find foo -source bogus} err opts]} {
+        assert {[lrange [dict get $opts -errorcode] 0 2] eq {TCLDOCS SEARCH UNKNOWN}}
     } else {
         return -code error "should have errored"
     }
+}
+
+t "broken source raises error, no marker hit" {
+    ::tcldocs::search::config broken db $::glDb fts_table no_such_fts ref_col term
+    set rc [catch {::tcldocs::search::find foreach} err opts]
+    # Drop the source again so later tests see only the good ones
+    ::tcldocs::search::closeAll
+    array unset ::tcldocs::search::config broken
+    assert {$rc == 1} "expected error, got: $err"
+    assert {[string match "*broken*" $err]} $err
+    assert {[lrange [dict get $opts -errorcode] 0 1] eq {TCLDOCS SEARCH}}
+}
+
+t "invalid MATCH syntax raises error" {
+    assert {[catch {::tcldocs::search::find {"unbalanced} -source glossary}] == 1}
+}
+
+t "odd option list errors" {
+    assert {[catch {::tcldocs::search::find foo -limit}] == 1}
 }
 
 t "empty query returns empty" {

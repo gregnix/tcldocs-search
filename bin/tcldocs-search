@@ -20,16 +20,20 @@
 # Override on the command line:
 #   tcldocs-search QUERY --glossary-db /path/glossary.db --manindex-db /path/manindex.db
 
-package require Tcl 8.6
+package require Tcl 8.6-
 
 # Resolve module path: this file lives in bin/, search-0.1.tm lives in lib/tm/tcldocs/
 set scriptDir [file dirname [file normalize [info script]]]
 set repoDir   [file dirname $scriptDir]
+# Tcl 9 no longer expands "~", so build the home path from $env(HOME).
 set candidates [list \
     [file join $repoDir lib tm] \
-    [file join [file dirname $repoDir] tcldocs-search lib tm] \
-    ~/lib/tcl/tm \
-    /usr/local/share/tcltk/tm]
+    [file join $repoDir lib tcltk tm] \
+    [file join [file dirname $repoDir] tcldocs-search lib tm]]
+if {[info exists ::env(HOME)]} {
+    lappend candidates [file join $::env(HOME) lib tcl tm]
+}
+lappend candidates /usr/local/share/tcltk/tm
 foreach c $candidates {
     if {[file isdirectory [file join $c tcldocs]]} {
         ::tcl::tm::path add $c

@@ -1,5 +1,24 @@
 # tcldocs::search — Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Tcl 9**: `package require Tcl 8.6` changed to `8.6-` in module
+  and CLI.
+- **Category**: read from the content table via a LEFT JOIN
+  (`cat_table`, `cat_key`, `cat_ref`) instead of the FTS5 table,
+  which has no category column. The `manindex` defaults now match
+  the real tcltk-manindex schema (`fts.page_name`, `manpage.section`).
+- **Errors**: a failing source no longer produces a fake `<error>`
+  hit; `find` raises a Tcl error with `-errorcode {TCLDOCS SEARCH ...}`.
+- `find` rejects an odd option list; removed a dead, fragile
+  `lsort -index` call.
+- **CLI**: module lookup no longer relies on `~` (not expanded in
+  Tcl 9) and also checks `PREFIX/lib/tcltk/tm` used by `make install`.
+- **Tests**: mini manindex DB mirrors the real schema; new tests for
+  categories and error propagation; temp dir no longer hard-coded.
+
 ## 2026-05-15 — 0.1 initial release
 
 ### Added
